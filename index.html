@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BiggBoss Wholesale Jeans — VIP Catalog</title>
+  <link rel="stylesheet" href="style.css" />
+  <link rel="icon" type="image/jpeg" href="assets/logo-borderless-png.jpeg" />
+</head>
+<body>
+  <div id="splashScreen" class="splash-screen">
+    <img src="assets/logo-borderless-png.jpeg" alt="Bigg Boss Wholesale Garments" class="splash-logo" />
+  </div>
+
+  <header class="topbar">
+    <div class="topbar-left">
+      <img src="assets/logo-borderless-png.jpeg" alt="Bigg Boss Wholesale Garments" class="header-logo" />
+      <div class="brand-mark">BIGGBOSS B2B</div>
+      <span class="brand-sub">Wholesale Jeans Bundles</span>
+    </div>
+
+    <div class="topbar-right">
+      <div class="timer-pill" id="sessionTimer">VIP Window: 20:00</div>
+      <button type="button" class="btn-outline" id="staffLoginBtn">Staff Login</button>
+      <button type="button" class="btn-primary" id="openCartBtn">
+        Bucket (<span id="headerBucketCount">0</span>)
+      </button>
+    </div>
+  </header>
+
+  <section class="controls-bar">
+    <input
+      type="search"
+      id="searchInput"
+      class="search-input"
+      placeholder="Search by name, barcode, or colour..."
+      aria-label="Search jeans products"
+    />
+
+    <select id="sizeFilter" class="filter-select" aria-label="Filter by size">
+      <option value="ALL">All Sizes</option>
+      <option value="28-34">28–34</option>
+      <option value="30-36">30–36</option>
+      <option value="32-38">32–38</option>
+    </select>
+
+    <select id="colourFilter" class="filter-select" aria-label="Filter by colour">
+      <option value="ALL">All Colours</option>
+      <option value="Dark Indigo">Dark Indigo</option>
+      <option value="Jet Black">Jet Black</option>
+      <option value="Ice Blue">Ice Blue</option>
+      <option value="Charcoal Grey">Charcoal Grey</option>
+    </select>
+  </section>
+
+  <main class="catalog-container">
+    <div class="catalog-meta">
+      <h1 class="catalog-title">Available Jeans Bundles</h1>
+      <p class="catalog-note">
+        Sold in bundles only. Double-tap any photo to view half-screen; tap once to close.
+      </p>
+    </div>
+
+    <div id="productGrid" class="product-grid"></div>
+
+    <div id="loadMoreWrap" class="load-more-wrap" hidden>
+      <button type="button" class="btn-outline" id="loadMoreBtn">Load More Bundles</button>
+      <span id="catalogCountLabel" class="catalog-note"></span>
+    </div>
+  </main>
+
+  <!-- Half-Screen Image Preview Modal (Double-tap image to open, single tap to close) -->
+  <div id="imagePreviewModal" class="half-preview-overlay" hidden>
+    <div id="halfPreviewSheet" class="half-preview-sheet">
+      <img id="previewImg" src="" alt="" />
+      <div id="previewMeta" class="half-preview-meta"></div>
+    </div>
+  </div>
+
+  <!-- Slide-out Cart / Bucket Drawer -->
+  <aside id="cartDrawer" class="cart-drawer" aria-hidden="true">
+    <div class="cart-header">
+      <h2>Your Order Bucket</h2>
+      <button type="button" class="icon-close" id="closeCartBtn" aria-label="Close bucket">×</button>
+    </div>
+
+    <div id="cartItemsList" class="cart-items"></div>
+
+    <div class="cart-footer">
+      <div class="summary-row">
+        <span>Total Bundles</span>
+        <strong id="totalBundles">0</strong>
+      </div>
+      <div class="summary-row">
+        <span>Total Jeans Pieces</span>
+        <strong id="totalPieces">0 pcs</strong>
+      </div>
+      <div class="summary-row total-amount-row">
+        <span>Estimated Total</span>
+        <strong id="totalAmount">₹0</strong>
+      </div>
+      <button type="button" class="btn-checkout" id="checkoutBtn">Generate Order & Invoice</button>
+    </div>
+  </aside>
+  <div id="drawerBackdrop" class="drawer-backdrop" hidden></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
