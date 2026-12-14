@@ -1,68 +1,72 @@
+const STORAGE_KEY = "bb_live_catalog_v1";
+
 const demoImagePool = Array.from(
   { length: 30 },
   (_, index) => `assets/jeans${index + 1}-jpg.png`
 );
 
-const sizesList = ["28-34", "30-36", "32-38"];
-const coloursList = ["Dark Indigo", "Jet Black", "Ice Blue", "Charcoal Grey"];
-const stylesList = [
-  "Slim Stretch Denim",
-  "Classic Straight Jeans",
-  "Urban Faded Denim",
-  "Heavy Twill Cargo Denim",
-  "Malai Cotton Chino",
-  "Retro Wash Denim"
-];
-
-// 2. Map each of the 30 bundles directly to its own image (ready for Admin panel image overrides later)
+// Clean stock-only product records (details are baked into the uploaded photo)
 const initialProducts = Array.from({ length: 30 }, (_, index) => {
   const num = index + 1;
-  const styleName = stylesList[index % stylesList.length];
-  const size = sizesList[index % sizesList.length];
-  const colour = coloursList[index % coloursList.length];
-  const pcsPerBundle = [8, 10, 12][index % 3];
-  const bundlePrice = 4200 + (index % 6) * 350;
-  const stockBundles = 4 + ((index * 3) % 18);
+  const unitPrice = 355 + (index % 6) * 45;
+  const totalStock = 10 + ((index * 3) % 25);
 
   return {
     id: num,
-    name: `${styleName} #${num}`,
-    barcode: `BBJ-${1000 + num}`,
-    size,
-    colour,
-    pcsPerBundle,
-    bundlePrice,
-    stockBundles,
+    unitPrice,
+    totalStock,      // Physical stock entered by Admin / Photo Uploader
+    pendingStock: 0, // Reserved in active Bucket / pending orders
     image: index === 29 ? "assets/jeans30-jpg.jpeg" : demoImagePool[index],
   };
 });
 
+function loadState() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
+    if (saved && Array.isArray(saved.products) && saved.products.length > 0) {
+      return {
+        products: saved.products,
+        cart: saved.cart || {},
+      };
+    }
+  } catch (err) {
+    console.warn("Storage fallback:", err);
+  }
+  return {
+    products: structuredClone(initialProducts),
+    cart: {},
+  };
+}
+
+function saveState() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ products, cart }));
+  } catch (err) {
+    console.warn("Unable to save state:", err);
+  }
+}
+
 const BATCH_SIZE = 30;
 let visibleCount = BATCH_SIZE;
 
-let products = structuredClone(initialProducts);
-let cart = {}; // { [productId]: bundleQty }
-let remainingSeconds = 20 * 60;
+const initialState = loadState();
+let products = initialState.products;
+let cart = initialState.cart; // { [productId]: stockQty }
 
 const productGrid = document.getElementById("productGrid");
 const loadMoreWrap = document.getElementById("loadMoreWrap");
 const loadMoreBtn = document.getElementById("loadMoreBtn");
 const catalogCountLabel = document.getElementById("catalogCountLabel");
-const searchInput = document.getElementById("searchInput");
-const sizeFilter = document.getElementById("sizeFilter");
-const colourFilter = document.getElementById("colourFilter");
 const cartDrawer = document.getElementById("cartDrawer");
 const drawerBackdrop = document.getElementById("drawerBackdrop");
 const openCartBtn = document.getElementById("openCartBtn");
 const closeCartBtn = document.getElementById("closeCartBtn");
 const cartItemsList = document.getElementById("cartItemsList");
 const headerBucketCount = document.getElementById("headerBucketCount");
-const totalBundlesEl = document.getElementById("totalBundles");
-const totalPiecesEl = document.getElementById("totalPieces");
+const totalStockQtyEl = document.getElementById("totalStockQty");
 const totalAmountEl = document.getElementById("totalAmount");
 const checkoutBtn = document.getElementById("checkoutBtn");
 const staffLoginBtn = document.getElementById("staffLoginBtn");
-const sessionTimerEl = document.getElementById("sessionTimer");
 
 const imagePreviewModal = document.getElementById("imagePreviewModal");
 const halfPreviewSheet = document.getElementById("halfPreviewSheet");
@@ -73,49 +77,64 @@ function formatINR(amount) {
   return "₹" + amount.toLocaleString("en-IN");
 }
 
-function getFilteredProducts() {
-  const query = searchInput.value.trim().toLowerCase();
-  const selectedSize = sizeFilter.value;
-  const selectedColour = colourFilter.value;
-
-  return products.filter((item) => {
-    const matchesQuery =
-      !query ||
-      item.name.toLowerCase().includes(query) ||
-      item.barcode.toLowerCase().includes(query) ||
-      item.colour.toLowerCase().includes(query);
-    const matchesSize = selectedSize === "ALL" || item.size === selectedSize;
-    const matchesColour = selectedColour === "ALL" || item.colour === selectedColour;
-    return matchesQuery && matchesSize && matchesColour;
-  });
+// Available Stock = Total Physical Stock - Pending / Reserved Stock
+function getAvailableStock(item) {
+  return Math.max(0, Number(item.totalStock || 0) - Number(item.pendingStock || 0));
 }
 
-function addBundleToCart(productId) {
+// Admin / Photo Uploader helper: Add or set physical stock while keeping pending orders intact
+function adjustPhysicalStock(productId, deltaOrNewTotal, mode = "add") {
   const product = products.find((p) => p.id === productId);
-  if (!product || product.stockBundles <= 0) return;
+  if (!product) return;
 
-  product.stockBundles -= 1;
-  cart[productId] = (cart[productId] || 0) + 1;
+  if (mode === "set") {
+    product.totalStock = Math.max(product.pendingStock, Number(deltaOrNewTotal) || 0);
+  } else {
+    product.totalStock = Math.max(product.pendingStock, product.totalStock + Number(deltaOrNewTotal || 0));
+  }
+  saveState();
   renderAll();
 }
 
-function updateBundleQty(productId, delta) {
+// Admin / Photo Uploader helper: Release cancelled pending order units back to live available stock
+function restockCancelledPending(productId, cancelQty) {
+  const product = products.find((p) => p.id === productId);
+  if (!product) return;
+
+  const release = Math.min(product.pendingStock, Math.max(0, Number(cancelQty) || 0));
+  product.pendingStock -= release;
+  saveState();
+  renderAll();
+}
+
+function addStockToCart(productId) {
+  const product = products.find((p) => p.id === productId);
+  if (!product || getAvailableStock(product) <= 0) return;
+
+  product.pendingStock += 1;
+  cart[productId] = (cart[productId] || 0) + 1;
+  saveState();
+  renderAll();
+}
+
+function updateStockQty(productId, delta) {
   const product = products.find((p) => p.id === productId);
   const currentQty = cart[productId] || 0;
   if (!product) return;
 
   if (delta > 0) {
-    if (product.stockBundles <= 0) return;
-    product.stockBundles -= 1;
+    if (getAvailableStock(product) <= 0) return;
+    product.pendingStock += 1;
     cart[productId] = currentQty + 1;
   } else if (delta < 0 && currentQty > 0) {
-    product.stockBundles += 1;
+    product.pendingStock = Math.max(0, product.pendingStock - 1);
     if (currentQty === 1) {
       delete cart[productId];
     } else {
       cart[productId] = currentQty - 1;
     }
   }
+  saveState();
   renderAll();
 }
 
@@ -123,11 +142,12 @@ function openHalfScreenPreview(productId) {
   const item = products.find((p) => p.id === productId);
   if (!item) return;
 
+  const available = getAvailableStock(item);
   previewImg.src = item.image;
-  previewImg.alt = `${item.name} (${item.colour})`;
+  previewImg.alt = `Item #${item.id}`;
   previewMeta.innerHTML = `
-    <span><strong>${item.name}</strong> • ${item.barcode} • Size ${item.size} • ${item.colour}</span>
-    <span><strong>${formatINR(item.bundlePrice)}</strong>/bundle • Tap once to close</span>
+    <span><strong>Item #${item.id}</strong> • Available Stock: <strong>${available}</strong></span>
+    <span><strong>${formatINR(item.unitPrice)}</strong> • Tap once to close</span>
   `;
   imagePreviewModal.hidden = false;
 }
@@ -138,50 +158,42 @@ function closeHalfScreenPreview() {
 }
 
 function renderProducts() {
-  const filtered = getFilteredProducts();
-
-  if (filtered.length === 0) {
-    productGrid.innerHTML = `<p class="catalog-note">No jeans bundles match your filter.</p>`;
+  if (products.length === 0) {
+    productGrid.innerHTML = `<p class="catalog-note">No stock available right now.</p>`;
     loadMoreWrap.hidden = true;
     return;
   }
 
-  const batch = filtered.slice(0, visibleCount);
+  const batch = products.slice(0, visibleCount);
 
   productGrid.innerHTML = batch
     .map((item) => {
-      const perPiece = Math.round(item.bundlePrice / item.pcsPerBundle);
-      const isLow = item.stockBundles > 0 && item.stockBundles <= 5;
+      const available = getAvailableStock(item);
+      const isLow = available > 0 && available <= 5;
       const inCartQty = cart[item.id] || 0;
 
       return `
-        <article class="product-card">
+        <article class="product-card" data-product-id="${item.id}">
           <div>
             <div class="product-img-wrap">
               <img
                 src="${item.image}"
-                alt="${item.name} (${item.colour})"
+                alt="Catalog Item #${item.id}"
                 loading="lazy"
                 data-preview-id="${item.id}"
               />
             </div>
             <div class="product-body">
               <div class="product-top-row">
-                <span class="barcode-tag">Barcode: ${item.barcode}</span>
                 <span class="stock-badge ${isLow ? "low" : ""}">
-                  ${item.stockBundles} bundles left
+                  ${available} stock left
+                </span>
+                <span class="in-bucket-pill">
+                  In Bucket: ${inCartQty}
                 </span>
               </div>
-              <h2 class="product-name">${item.name}</h2>
-              <div class="specs-grid">
-                <div>Size: <strong>${item.size}</strong></div>
-                <div>Colour: <strong>${item.colour}</strong></div>
-                <div>Bundle: <strong>${item.pcsPerBundle} pcs</strong></div>
-                <div>In Bucket: <strong>${inCartQty} ${inCartQty === 1 ? "bundle" : "bundles"}</strong></div>
-              </div>
               <div class="price-row">
-                <span class="bundle-price">${formatINR(item.bundlePrice)} <small style="font-weight:500;color:#5c6475">/ bundle</small></span>
-                <span class="per-pc-hint">~${formatINR(perPiece)}/pc</span>
+                <span class="stock-price">${formatINR(item.unitPrice)}</span>
               </div>
             </div>
           </div>
@@ -189,20 +201,20 @@ function renderProducts() {
             <button
               type="button"
               class="card-minus-btn"
-              title="Drop 1 bundle from bucket"
-              aria-label="Drop 1 bundle of ${item.name}"
+              title="Remove 1 from bucket"
+              aria-label="Remove 1 stock of Item #${item.id}"
               ${inCartQty <= 0 ? "disabled" : ""}
-              onclick="updateBundleQty(${item.id}, -1)"
+              onclick="updateStockQty(${item.id}, -1)"
             >
               −
             </button>
             <button
               type="button"
               class="btn-primary card-add-btn"
-              ${item.stockBundles <= 0 ? "disabled" : ""}
-              onclick="addBundleToCart(${item.id})"
+              ${available <= 0 ? "disabled" : ""}
+              onclick="addStockToCart(${item.id})"
             >
-              ${item.stockBundles > 0 ? "+ Add 1 Bundle" : "Sold Out"}
+              ${available > 0 ? "+ Add 1 Stock" : "Out of Stock"}
             </button>
           </div>
         </article>
@@ -210,14 +222,14 @@ function renderProducts() {
     })
     .join("");
 
-  const remaining = filtered.length - batch.length;
+  const remaining = products.length - batch.length;
   if (remaining > 0) {
     loadMoreWrap.hidden = false;
     loadMoreBtn.textContent = `Load More (${Math.min(BATCH_SIZE, remaining)} next)`;
-    catalogCountLabel.textContent = `Showing ${batch.length} of ${filtered.length} items`;
+    catalogCountLabel.textContent = `Showing ${batch.length} of ${products.length} items`;
   } else {
-    loadMoreWrap.hidden = filtered.length <= BATCH_SIZE;
-    catalogCountLabel.textContent = `Showing all ${filtered.length} items`;
+    loadMoreWrap.hidden = products.length <= BATCH_SIZE;
+    catalogCountLabel.textContent = `Showing all ${products.length} items`;
   }
 }
 
@@ -261,40 +273,41 @@ loadMoreBtn.addEventListener("click", () => {
 
 function renderCart() {
   const entries = Object.entries(cart);
-  let totalBundles = 0;
-  let totalPieces = 0;
+  let totalQty = 0;
   let totalAmount = 0;
 
   if (entries.length === 0) {
-    cartItemsList.innerHTML = `<p class="catalog-note">Your bucket is empty. Add jeans bundles to see live stock deduction.</p>`;
+    cartItemsList.innerHTML = `<p class="catalog-note">Your bucket is empty. Add stock to see live deduction.</p>`;
   } else {
     cartItemsList.innerHTML = entries
       .map(([productId, qty]) => {
         const product = products.find((p) => p.id === Number(productId));
         if (!product) return "";
-        const pcs = qty * product.pcsPerBundle;
-        const subtotal = qty * product.bundlePrice;
-        totalBundles += qty;
-        totalPieces += pcs;
+        const subtotal = qty * product.unitPrice;
+        const available = getAvailableStock(product);
+        totalQty += qty;
         totalAmount += subtotal;
 
         return `
           <div class="cart-item">
-            <div>
-              <div class="cart-item-title">${product.name} (${product.barcode})</div>
-              <div class="cart-item-meta">
-                ${product.colour} • Size ${product.size} • ${pcs} pcs • ${formatINR(subtotal)}
+            <div class="cart-item-left">
+              <img src="${product.image}" alt="Item #${product.id}" class="cart-item-thumb" />
+              <div>
+                <div class="cart-item-title">Item #${product.id} • ${formatINR(product.unitPrice)}</div>
+                <div class="cart-item-meta">
+                  Qty: ${qty} • Subtotal: ${formatINR(subtotal)}
+                </div>
+                <div class="cart-item-meta">Remaining stock: ${available}</div>
               </div>
-              <div class="cart-item-meta">Remaining stock: ${product.stockBundles} bundles</div>
             </div>
             <div class="qty-controls">
-              <button type="button" class="qty-btn" onclick="updateBundleQty(${product.id}, -1)">-</button>
+              <button type="button" class="qty-btn" onclick="updateStockQty(${product.id}, -1)">-</button>
               <strong>${qty}</strong>
               <button
                 type="button"
                 class="qty-btn"
-                ${product.stockBundles <= 0 ? "disabled" : ""}
-                onclick="updateBundleQty(${product.id}, 1)"
+                ${available <= 0 ? "disabled" : ""}
+                onclick="updateStockQty(${product.id}, 1)"
               >+</button>
             </div>
           </div>
@@ -303,9 +316,8 @@ function renderCart() {
       .join("");
   }
 
-  headerBucketCount.textContent = totalBundles;
-  totalBundlesEl.textContent = totalBundles;
-  totalPiecesEl.textContent = `${totalPieces} pcs`;
+  headerBucketCount.textContent = totalQty;
+  totalStockQtyEl.textContent = totalQty;
   totalAmountEl.textContent = formatINR(totalAmount);
 }
 
@@ -330,42 +342,578 @@ openCartBtn.addEventListener("click", openCart);
 closeCartBtn.addEventListener("click", closeCart);
 drawerBackdrop.addEventListener("click", closeCart);
 
-searchInput.addEventListener("input", () => {
-  visibleCount = BATCH_SIZE;
-  renderProducts();
-});
-sizeFilter.addEventListener("change", () => {
-  visibleCount = BATCH_SIZE;
-  renderProducts();
-});
-colourFilter.addEventListener("change", () => {
-  visibleCount = BATCH_SIZE;
-  renderProducts();
-});
-
 checkoutBtn.addEventListener("click", () => {
-  const bundles = Number(totalBundlesEl.textContent);
-  if (bundles === 0) {
-    alert("Add at least one jeans bundle to your bucket first.");
+  const qty = Number(totalStockQtyEl.textContent);
+  if (qty === 0) {
+    alert("Add at least 1 stock item to your bucket first.");
     return;
   }
-  alert(`Preview Invoice Ready: ${bundles} bundle(s), ${totalPiecesEl.textContent}, Total ${totalAmountEl.textContent}.`);
+  alert(`Preview Invoice Ready: ${qty} stock item(s), Total ${totalAmountEl.textContent}.`);
 });
+
+// --- Task 3.1: Backend-Verified Staff Auth + Self-Service Change Password ---
+const staffLoginModal = document.getElementById("staffLoginModal");
+const closeLoginModalBtn = document.getElementById("closeLoginModalBtn");
+const staffLoginForm = document.getElementById("staffLoginForm");
+const loginUserIdInput = document.getElementById("loginUserId");
+const loginPasswordInput = document.getElementById("loginPassword");
+const loginErrorMsg = document.getElementById("loginErrorMsg");
+
+const staffWorkspaceModal = document.getElementById("staffWorkspaceModal");
+const closeWorkspaceBtn = document.getElementById("closeWorkspaceBtn");
+const activeRoleBadge = document.getElementById("activeRoleBadge");
+const activeStaffName = document.getElementById("activeStaffName");
+const toggleChangePassBtn = document.getElementById("toggleChangePassBtn");
+const staffLogoutBtn = document.getElementById("staffLogoutBtn");
+const changePasswordBox = document.getElementById("changePasswordBox");
+const tempPassNotice = document.getElementById("tempPassNotice");
+const changePasswordForm = document.getElementById("changePasswordForm");
+const changePassStatus = document.getElementById("changePassStatus");
+const roleWorkspaceBody = document.getElementById("roleWorkspaceBody");
+
+let currentStaffUser = null;
+
+// Localhost preview fallback (used only on 127.0.0.1 / localhost before Hostinger PHP is live)
+const IS_LOCAL_PREVIEW = ["127.0.0.1", "localhost"].includes(window.location.hostname);
+const LOCAL_USERS_KEY = "bb_local_staff_preview_v1";
+
+function getLocalPreviewUsers() {
+  const saved = JSON.parse(localStorage.getItem(LOCAL_USERS_KEY) || "null");
+  if (saved) return saved;
+  const defaults = {
+    "BB-ADMIN": { id: 1, user_code: "BB-ADMIN", full_name: "Main Owner / Admin", role: "admin", pass: "TempAdmin@123", must_change_password: true },
+    "BB-PHOTO": { id: 2, user_code: "BB-PHOTO", full_name: "Photo & Stock Uploader", role: "photo_editor", pass: "TempPhoto@123", must_change_password: true },
+    "BB-SALES": { id: 3, user_code: "BB-SALES", full_name: "VIP Link & Billing Operator", role: "billing_operator", pass: "TempSales@123", must_change_password: true },
+  };
+  localStorage.setItem(LOCAL_USERS_KEY, JSON.stringify(defaults));
+  return defaults;
+}
+
+const ROLE_LABELS = {
+  admin: "Main Admin / Owner",
+  photo_editor: "Photo & Catalog Editor",
+  billing_operator: "VIP Link & Billing Operator",
+};
+
+const VIP_LINKS_KEY = "bb_vip_links_v1";
+const ORDERS_KEY = "bb_pending_orders_v1";
+
+let vipLinks = JSON.parse(localStorage.getItem(VIP_LINKS_KEY) || "[]");
+let pendingOrders = JSON.parse(localStorage.getItem(ORDERS_KEY) || "[]");
+let draftBatchUploads = []; // { id, name, image, unitPrice, totalStock }
+let activeWorkspaceTab = null;
+
+function saveWorkspaceData() {
+  try {
+    localStorage.setItem(VIP_LINKS_KEY, JSON.stringify(vipLinks));
+    localStorage.setItem(ORDERS_KEY, JSON.stringify(pendingOrders));
+  } catch (err) {
+    console.warn("Workspace storage warning:", err);
+  }
+}
+
+function getNextProductId() {
+  return products.reduce((maxId, item) => Math.max(maxId, Number(item.id) || 0), 0) + 1;
+}
+
+function getDefaultTabForRole(role) {
+  if (role === "photo_editor") return "photo";
+  if (role === "billing_operator") return "billing";
+  return "photo"; // admin sees both tabs
+}
+
+function renderPhotoStockPanel() {
+  const manageHtml = products
+    .slice()
+    .reverse()
+    .map((item) => {
+      const avail = getAvailableStock(item);
+      return `
+        <div class="stock-manage-row">
+          <div>
+            <strong>Item #${item.id}</strong> • ${formatINR(item.unitPrice)}<br />
+            <span>Physical: <strong>${item.totalStock}</strong> | Pending: <strong>${item.pendingStock}</strong> | Live: <strong>${avail}</strong></span>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="mini-btn" onclick="adjustPhysicalStock(${item.id}, 5, 'add')">+5 Stock</button>
+            <button type="button" class="mini-btn" onclick="promptSetStock(${item.id})">Set Stock</button>
+            <button type="button" class="mini-btn danger" onclick="promptReleasePending(${item.id})" ${item.pendingStock <= 0 ? "disabled" : ""}>Release Pending</button>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  const draftHtml = draftBatchUploads
+    .map(
+      (d, idx) => `
+        <div class="batch-row">
+          <img src="${d.image}" alt="${d.name}" />
+          <div>
+            <strong>Photo #${idx + 1}</strong> <span style="color:var(--muted);">(${d.name})</span>
+            <div class="batch-inputs">
+              <label>Price ₹ <input type="number" min="1" value="${d.unitPrice}" onchange="updateDraftItem('${d.id}', 'unitPrice', this.value)" /></label>
+              <label>Stock <input type="number" min="1" value="${d.totalStock}" onchange="updateDraftItem('${d.id}', 'totalStock', this.value)" /></label>
+            </div>
+          </div>
+          <button type="button" class="mini-btn danger" onclick="removeDraftItem('${d.id}')">Remove</button>
+        </div>
+      `
+    )
+    .join("");
+
+  return `
+    <div class="ws-grid-2">
+      <div class="sub-panel">
+        <h3 class="sub-panel-title">10-Photo Batch Uploader (Task 3.2)</h3>
+        <p class="catalog-note">Select up to 10 product photos, set unit price (₹) and opening stock, then publish to catalog.</p>
+        <input type="file" id="batchPhotoInput" accept="image/*" multiple style="margin-top:8px;" />
+        <p id="batchUploadNotice" class="catalog-note" style="margin-top:6px;">${draftBatchUploads.length} / 10 photo(s) staged</p>
+        <div class="batch-preview-list">${draftHtml || `<p class="catalog-note">No photos selected yet.</p>`}</div>
+        <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;">
+          <button type="button" class="btn-primary" onclick="publishBatchPhotos()" ${draftBatchUploads.length === 0 ? "disabled" : ""}>Publish ${draftBatchUploads.length} Item(s)</button>
+          <button type="button" class="btn-outline" onclick="clearDraftBatch()" ${draftBatchUploads.length === 0 ? "disabled" : ""}>Clear</button>
+        </div>
+      </div>
+
+      <div class="sub-panel">
+        <h3 class="sub-panel-title">Live Stock & Pending Release</h3>
+        <p class="catalog-note">Add incoming stock, set exact physical stock, or release cancelled pending units.</p>
+        <div class="stock-manage-list">${manageHtml}</div>
+      </div>
+    </div>
+  `;
+}
+
+function renderVipBillingPanel() {
+  const bucketEntries = Object.entries(cart);
+  let bucketQty = 0;
+  let bucketTotal = 0;
+  bucketEntries.forEach(([pid, qty]) => {
+    const p = products.find((x) => x.id === Number(pid));
+    if (p) {
+      bucketQty += Number(qty);
+      bucketTotal += Number(qty) * Number(p.unitPrice);
+    }
+  });
+
+  const vipHtml = vipLinks.length
+    ? vipLinks
+        .map(
+          (v) => `
+            <div class="vip-row">
+              <div>
+                <strong>${v.buyerName || "VIP Buyer"}</strong> (${v.code})<br />
+                <span>Phone: ${v.phone || "—"} • ${v.note || "Wholesale Access"}</span>
+              </div>
+              <div style="display:flex;gap:6px;">
+                <button type="button" class="mini-btn" onclick="copyVipLink('${v.code}')">Copy Link</button>
+                <button type="button" class="mini-btn danger" onclick="deleteVipLink('${v.code}')">Delete</button>
+              </div>
+            </div>
+          `
+        )
+        .join("")
+    : `<p class="catalog-note">No VIP links generated yet.</p>`;
+
+  const ordersHtml = pendingOrders.length
+    ? pendingOrders
+        .map(
+          (ord) => `
+            <div class="order-row">
+              <div>
+                <strong>Order #${ord.id}</strong> • ${ord.buyerName || "Walk-in / VIP"}<br />
+                <span>Qty: <strong>${ord.totalQty}</strong> • Amount: <strong>${formatINR(ord.totalAmount)}</strong> • Status: <strong>${ord.status}</strong></span>
+              </div>
+              ${
+                ord.status === "PENDING"
+                  ? `<div style="display:flex;gap:6px;">
+                      <button type="button" class="mini-btn primary" onclick="confirmBilledOrder('${ord.id}')">Mark Billed</button>
+                      <button type="button" class="mini-btn danger" onclick="cancelPendingOrder('${ord.id}')">Cancel & Restock</button>
+                    </div>`
+                  : `<span>${ord.status}</span>`
+              }
+            </div>
+          `
+        )
+        .join("")
+    : `<p class="catalog-note">No orders logged yet.</p>`;
+
+  return `
+    <div class="ws-grid-2">
+      <div class="sub-panel">
+        <h3 class="sub-panel-title">VIP Buyer Link Generator (Task 3.3)</h3>
+        <form onsubmit="createVipLink(event)" class="inline-form" style="margin-bottom:8px;">
+          <input type="text" id="vipBuyerName" placeholder="Buyer / Shop Name" required />
+          <input type="text" id="vipBuyerPhone" placeholder="WhatsApp / Phone" />
+          <input type="text" id="vipBuyerNote" placeholder="Note (e.g. Jeans Lot A)" />
+          <button type="submit" class="btn-primary">Generate VIP Link</button>
+        </form>
+        <div class="vip-list">${vipHtml}</div>
+      </div>
+
+      <div class="sub-panel">
+        <h3 class="sub-panel-title">Billing & Pending Order Settlement</h3>
+        <p class="catalog-note">Active Bucket: <strong>${bucketQty}</strong> pcs • <strong>${formatINR(bucketTotal)}</strong></p>
+        <form onsubmit="createOrderFromBucket(event)" class="inline-form" style="margin:8px 0;">
+          <input type="text" id="orderBuyerName" placeholder="Customer Name for Bill" required />
+          <button type="submit" class="btn-primary" ${bucketQty === 0 ? "disabled" : ""}>Log Pending Order</button>
+        </form>
+        <div class="order-list">${ordersHtml}</div>
+      </div>
+    </div>
+  `;
+}
+
+function bindPhotoUploaderInput() {
+  const input = document.getElementById("batchPhotoInput");
+  if (!input) return;
+
+  input.addEventListener("change", (e) => {
+    const files = Array.from(e.target.files || []);
+    const remainingSlots = 10 - draftBatchUploads.length;
+    if (remainingSlots <= 0) {
+      alert("Maximum 10 photos allowed per batch.");
+      input.value = "";
+      return;
+    }
+
+    const selected = files.slice(0, remainingSlots);
+    if (files.length > remainingSlots) {
+      alert(`Only ${remainingSlots} more photo(s) added (10-photo batch limit).`);
+    }
+
+    selected.forEach((file) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        draftBatchUploads.push({
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          name: file.name,
+          image: reader.result,
+          unitPrice: 400,
+          totalStock: 10,
+        });
+        if (currentStaffUser) renderRoleWorkspace(currentStaffUser);
+      };
+      reader.readAsDataURL(file);
+    });
+    input.value = "";
+  });
+}
+
+function updateDraftItem(draftId, field, value) {
+  const target = draftBatchUploads.find((d) => d.id === draftId);
+  if (!target) return;
+  target[field] = Math.max(1, Number(value) || 1);
+}
+
+function removeDraftItem(draftId) {
+  draftBatchUploads = draftBatchUploads.filter((d) => d.id !== draftId);
+  if (currentStaffUser) renderRoleWorkspace(currentStaffUser);
+}
+
+function clearDraftBatch() {
+  draftBatchUploads = [];
+  if (currentStaffUser) renderRoleWorkspace(currentStaffUser);
+}
+
+function publishBatchPhotos() {
+  if (draftBatchUploads.length === 0) return;
+  let nextId = getNextProductId();
+
+  draftBatchUploads.forEach((d) => {
+    products.push({
+      id: nextId++,
+      unitPrice: Math.max(1, Number(d.unitPrice) || 400),
+      totalStock: Math.max(1, Number(d.totalStock) || 10),
+      pendingStock: 0,
+      image: d.image,
+    });
+  });
+
+  const count = draftBatchUploads.length;
+  draftBatchUploads = [];
+  saveState();
+  renderAll();
+  if (currentStaffUser) renderRoleWorkspace(currentStaffUser);
+  alert(`${count} catalog item(s) published!`);
+}
+
+function promptSetStock(productId) {
+  const p = products.find((x) => x.id === productId);
+  if (!p) return;
+  const val = prompt(`Set total physical stock for Item #${productId} (Pending reserved: ${p.pendingStock}):`, p.totalStock);
+  if (val === null) return;
+  adjustPhysicalStock(productId, Number(val), "set");
+  if (currentStaffUser) renderRoleWorkspace(currentStaffUser);
+}
+
+function promptReleasePending(productId) {
+  const p = products.find((x) => x.id === productId);
+  if (!p || p.pendingStock <= 0) return;
+  const val = prompt(`Release how many cancelled pending units for Item #${productId}? (Max: ${p.pendingStock})`, p.pendingStock);
+  if (val === null) return;
+  restockCancelledPending(productId, Number(val));
+  if (currentStaffUser) renderRoleWorkspace(currentStaffUser);
+}
+
+function createVipLink(event) {
+  event.preventDefault();
+  const buyerName = document.getElementById("vipBuyerName").value.trim();
+  const phone = document.getElementById("vipBuyerPhone").value.trim();
+  const note = document.getElementById("vipBuyerNote").value.trim();
+  const code = "VIP-" + Math.random().toString(36).substring(2, 7).toUpperCase();
+
+  vipLinks.unshift({ code, buyerName, phone, note, createdAt: new Date().toISOString() });
+  saveWorkspaceData();
+  if (currentStaffUser) renderRoleWorkspace(currentStaffUser);
+}
+
+function copyVipLink(code) {
+  const url = new URL(window.location.href);
+  url.searchParams.set("vip", code);
+  navigator.clipboard?.writeText(url.toString()).catch(() => {});
+  alert(`VIP Link:\n${url.toString()}`);
+}
+
+function deleteVipLink(code) {
+  vipLinks = vipLinks.filter((v) => v.code !== code);
+  saveWorkspaceData();
+  if (currentStaffUser) renderRoleWorkspace(currentStaffUser);
+}
+
+function createOrderFromBucket(event) {
+  event.preventDefault();
+  const buyerName = document.getElementById("orderBuyerName").value.trim();
+  const items = Object.entries(cart)
+    .map(([productId, qty]) => {
+      const p = products.find((x) => x.id === Number(productId));
+      return p && qty > 0 ? { productId: p.id, qty: Number(qty), unitPrice: Number(p.unitPrice) } : null;
+    })
+    .filter(Boolean);
+
+  if (items.length === 0) return;
+  const totalQty = items.reduce((s, x) => s + x.qty, 0);
+  const totalAmount = items.reduce((s, x) => s + x.qty * x.unitPrice, 0);
+
+  pendingOrders.unshift({
+    id: Math.floor(1000 + Math.random() * 9000),
+    buyerName,
+    items,
+    totalQty,
+    totalAmount,
+    status: "PENDING",
+  });
+
+  // Clear active bucket while keeping pendingStock reserved until billed or cancelled
+  cart = {};
+  saveState();
+  saveWorkspaceData();
+  renderAll();
+  if (currentStaffUser) renderRoleWorkspace(currentStaffUser);
+}
+
+function confirmBilledOrder(orderId) {
+  const ord = pendingOrders.find((o) => String(o.id) === String(orderId));
+  if (!ord || ord.status !== "PENDING") return;
+
+  ord.items.forEach((line) => {
+    const p = products.find((x) => x.id === Number(line.productId));
+    if (p) {
+      p.pendingStock = Math.max(0, p.pendingStock - line.qty);
+      p.totalStock = Math.max(0, p.totalStock - line.qty);
+    }
+  });
+  ord.status = "BILLED";
+  saveState();
+  saveWorkspaceData();
+  renderAll();
+  if (currentStaffUser) renderRoleWorkspace(currentStaffUser);
+}
+
+function cancelPendingOrder(orderId) {
+  const ord = pendingOrders.find((o) => String(o.id) === String(orderId));
+  if (!ord || ord.status !== "PENDING") return;
+
+  ord.items.forEach((line) => {
+    restockCancelledPending(line.productId, line.qty);
+  });
+  ord.status = "CANCELLED";
+  saveWorkspaceData();
+  if (currentStaffUser) renderRoleWorkspace(currentStaffUser);
+}
+
+function renderRoleWorkspace(user) {
+  activeRoleBadge.textContent = ROLE_LABELS[user.role] || user.role;
+  activeStaffName.textContent = `${user.full_name} (${user.user_code})`;
+  staffLoginBtn.textContent = `Dashboard (${user.user_code})`;
+
+  if (user.must_change_password) {
+    changePasswordBox.hidden = false;
+    tempPassNotice.hidden = false;
+  } else {
+    tempPassNotice.hidden = true;
+  }
+
+  if (!activeWorkspaceTab) {
+    activeWorkspaceTab = getDefaultTabForRole(user.role);
+  }
+
+  const showTabs = user.role === "admin";
+  const tabsHtml = showTabs
+    ? `
+      <div class="ws-tabs">
+        <button type="button" class="ws-tab-btn ${activeWorkspaceTab === "photo" ? "active" : ""}" onclick="switchWorkspaceTab('photo')">Photo & Stock (3.2)</button>
+        <button type="button" class="ws-tab-btn ${activeWorkspaceTab === "billing" ? "active" : ""}" onclick="switchWorkspaceTab('billing')">VIP Links & Billing (3.3)</button>
+      </div>
+    `
+    : "";
+
+  const currentTab = showTabs ? activeWorkspaceTab : getDefaultTabForRole(user.role);
+  const bodyHtml = currentTab === "billing" ? renderVipBillingPanel() : renderPhotoStockPanel();
+
+  roleWorkspaceBody.innerHTML = `${tabsHtml}${bodyHtml}`;
+  bindPhotoUploaderInput();
+}
+
+function switchWorkspaceTab(tabName) {
+  activeWorkspaceTab = tabName;
+  if (currentStaffUser) renderRoleWorkspace(currentStaffUser);
+}
+async function handleStaffLogin(event) {
+  event.preventDefault();
+  loginErrorMsg.hidden = true;
+
+  const userId = loginUserIdInput.value.trim().toUpperCase();
+  const password = loginPasswordInput.value;
+
+  try {
+    if (IS_LOCAL_PREVIEW) {
+      const users = getLocalPreviewUsers();
+      const found = users[userId];
+      if (!found || found.pass !== password) {
+        throw new Error("Invalid User ID or Password.");
+      }
+      currentStaffUser = { ...found };
+    } else {
+      const res = await fetch("api/login.php", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ user_id: userId, password }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || "Login failed.");
+      }
+      currentStaffUser = data.user;
+    }
+
+    staffLoginForm.reset();
+    staffLoginModal.hidden = true;
+    renderRoleWorkspace(currentStaffUser);
+    staffWorkspaceModal.hidden = false;
+  } catch (err) {
+    loginErrorMsg.textContent = err.message;
+    loginErrorMsg.hidden = false;
+  }
+}
+
+async function handleChangePassword(event) {
+  event.preventDefault();
+  changePassStatus.hidden = true;
+
+  const currentPassword = document.getElementById("currentPasswordInput").value;
+  const newPassword = document.getElementById("newPasswordInput").value;
+  const confirmPassword = document.getElementById("confirmPasswordInput").value;
+
+  if (newPassword !== confirmPassword) {
+    changePassStatus.textContent = "New password and confirm password do not match.";
+    changePassStatus.hidden = false;
+    return;
+  }
+
+  try {
+    if (IS_LOCAL_PREVIEW) {
+      const users = getLocalPreviewUsers();
+      const record = users[currentStaffUser.user_code];
+      if (!record || record.pass !== currentPassword) {
+        throw new Error("Current password is incorrect.");
+      }
+      record.pass = newPassword;
+      record.must_change_password = false;
+      localStorage.setItem(LOCAL_USERS_KEY, JSON.stringify(users));
+      currentStaffUser.must_change_password = false;
+    } else {
+      const res = await fetch("api/change-password.php", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || "Unable to update password.");
+      }
+      currentStaffUser = data.user;
+    }
+
+    changePasswordForm.reset();
+    tempPassNotice.hidden = true;
+    changePasswordBox.hidden = true;
+    alert("Password updated successfully!");
+  } catch (err) {
+    changePassStatus.textContent = err.message;
+    changePassStatus.hidden = false;
+  }
+}
+
+async function handleStaffLogout() {
+  if (!IS_LOCAL_PREVIEW) {
+    await fetch("api/logout.php", { method: "POST" }).catch(() => {});
+  }
+  currentStaffUser = null;
+  staffLoginBtn.textContent = "Staff Login";
+  staffWorkspaceModal.hidden = true;
+}
 
 staffLoginBtn.addEventListener("click", () => {
-  alert("Staff Login screen (Owner/Admin, Photo & Catalog Editor, VIP Link & Billing) comes next in Phase 3.");
+  if (currentStaffUser) {
+    renderRoleWorkspace(currentStaffUser);
+    staffWorkspaceModal.hidden = false;
+  } else {
+    loginErrorMsg.hidden = true;
+    staffLoginModal.hidden = false;
+  }
 });
 
-setInterval(() => {
-  if (remainingSeconds > 0) {
-    remainingSeconds -= 1;
-    const mins = String(Math.floor(remainingSeconds / 60)).padStart(2, "0");
-    const secs = String(remainingSeconds % 60).padStart(2, "0");
-    sessionTimerEl.textContent = `VIP Window: ${mins}:${secs}`;
-  } else {
-    sessionTimerEl.textContent = "VIP Window: Expired";
-  }
-}, 1000);
+closeLoginModalBtn.addEventListener("click", () => {
+  staffLoginModal.hidden = true;
+});
+
+closeWorkspaceBtn.addEventListener("click", () => {
+  staffWorkspaceModal.hidden = true;
+});
+
+toggleChangePassBtn.addEventListener("click", () => {
+  changePasswordBox.hidden = !changePasswordBox.hidden;
+  changePassStatus.hidden = true;
+});
+
+staffLoginForm.addEventListener("submit", handleStaffLogin);
+changePasswordForm.addEventListener("submit", handleChangePassword);
+staffLogoutBtn.addEventListener("submit", handleStaffLogout);
+staffLogoutBtn.addEventListener("click", handleStaffLogout);
+
+if (!IS_LOCAL_PREVIEW) {
+  fetch("api/me.php")
+    .then((r) => r.json())
+    .then((data) => {
+      if (data.ok && data.user) {
+        currentStaffUser = data.user;
+        staffLoginBtn.textContent = `Dashboard (${data.user.user_code})`;
+      }
+    })
+    .catch(() => {});
+}
 
 renderAll();
 
