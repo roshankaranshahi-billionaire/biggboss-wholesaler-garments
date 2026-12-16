@@ -23,7 +23,7 @@ const initialProducts = Array.from({ length: 30 }, (_, index) => {
 function loadState() {
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
-    if (saved && Array.isArray(saved.products) && saved.products.length > 0) {
+    if (saved && Array.isArray(saved.products)) {
       return {
         products: saved.products,
         cart: saved.cart || {},
@@ -423,26 +423,56 @@ function getDefaultTabForRole(role) {
 }
 
 function renderPhotoStockPanel() {
+  const selectedCount = selectedReplaceIds.size;
+  const selectionBarHtml = `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+      <span>Selected for replace: <strong>${selectedCount}</strong> / 10</span>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button type="button" class="mini-btn" onclick="triggerBatchReplace()" ${selectedCount === 0 ? "disabled" : ""}>Replace Selected (${selectedCount})</button>
+        <button type="button" class="mini-btn" onclick="clearReplaceSelection()" ${selectedCount === 0 ? "disabled" : ""}>Clear</button>
+      </div>
+    </div>
+  `;
   const manageHtml = products
     .slice()
     .reverse()
     .map((item) => {
       const avail = getAvailableStock(item);
+      const isChecked = selectedReplaceIds.has(Number(item.id));
       return `
         <div class="stock-manage-row">
-          <div>
-            <strong>Item #${item.id}</strong> • ${formatINR(item.unitPrice)}<br />
-            <span>Physical: <strong>${item.totalStock}</strong> | Pending: <strong>${item.pendingStock}</strong> | Live: <strong>${avail}</strong></span>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <input
+              type="checkbox"
+              aria-label="Select Item #${item.id} to replace photo"
+              ${isChecked ? "checked" : ""}
+              onchange="toggleReplaceSelection(${item.id}, this.checked)"
+              style="width:18px;height:18px;cursor:pointer;flex-shrink:0;"
+            />
+            <img
+              src="${item.image}"
+              alt="Item #${item.id}"
+              title="Tap photo to replace slot"
+              onclick="openSlotPhotoReplacer(${item.id})"
+              style="width:52px;height:52px;object-fit:cover;border-radius:6px;border:1px solid var(--border);cursor:pointer;flex-shrink:0;"
+            />
+            <div>
+              <strong>Item #${item.id}</strong> • ${formatINR(item.unitPrice)}<br />
+              <span>Physical: <strong>${item.totalStock}</strong> | Pending: <strong>${item.pendingStock}</strong> | Live: <strong>${avail}</strong></span>
+            </div>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="mini-btn" onclick="openSlotPhotoReplacer(${item.id})">Replace</button>
             <button type="button" class="mini-btn" onclick="adjustPhysicalStock(${item.id}, 5, 'add')">+5 Stock</button>
             <button type="button" class="mini-btn" onclick="promptSetStock(${item.id})">Set Stock</button>
             <button type="button" class="mini-btn danger" onclick="promptReleasePending(${item.id})" ${item.pendingStock <= 0 ? "disabled" : ""}>Release Pending</button>
+            <button type="button" class="mini-btn danger" onclick="deleteProductItem(${item.id})">Delete</button>
           </div>
         </div>
       `;
     })
     .join("");
+  
 
   const draftHtml = draftBatchUploads
     .map(
@@ -479,6 +509,7 @@ function renderPhotoStockPanel() {
       <div class="sub-panel">
         <h3 class="sub-panel-title">Live Stock & Pending Release</h3>
         <p class="catalog-note">Add incoming stock, set exact physical stock, or release cancelled pending units.</p>
+        ${selectionBarHtml}
         <div class="stock-manage-list">${manageHtml}</div>
       </div>
     </div>
@@ -564,12 +595,120 @@ function renderVipBillingPanel() {
     </div>
   `;
 }
+let replaceStartIndex = null;
+let selectedReplaceIds = new Set();
+
+function toggleReplaceSelection(productId, checked) {
+  const id = Number(productId);
+  if (checked) {
+    if (selectedReplaceIds.size >= 10) {
+      alert("You can select up to 10 items at a time for batch replace.");
+      if (currentStaffUser) renderRoleWorkspace(currentStaffUser);
+      return;
+    }
+    selectedReplaceIds.add(id);
+  } else {
+    selectedReplaceIds.delete(id);
+  }
+  if (currentStaffUser) renderRoleWorkspace(currentStaffUser);
+}
+
+function clearReplaceSelection() {
+  selectedReplaceIds.clear();
+  if (currentStaffUser) renderRoleWorkspace(currentStaffUser);
+}
+
+function triggerBatchReplace() {
+  const ids = Array.from(selectedReplaceIds);
+  if (!ids.length) {
+    alert("Tick at least 1 checkbox first, or click Replace on a single item.");
+    return;
+  }
+  const input = document.getElementById("slotReplaceInput");
+  if (!input) return;
+  replaceStartIndex = null;
+  input.value = "";
+  input.click();
+}
+
+function openSlotPhotoReplacer(productId) {
+  if (!currentStaffUser) return;
+  const idx = products.findIndex((p) => Number(p.id) === Number(productId));
+  if (idx === -1) return;
+
+  const input = document.getElementById("slotReplaceInput");
+  if (!input) return;
+
+  replaceStartIndex = idx;
+  input.value = "";
+  input.click();
+}
+function bindSlotReplaceInput() {
+  const input = document.getElementById("slotReplaceInput");
+  if (!input || input.dataset.bound === "true") return;
+  input.dataset.bound = "true";
+
+  input.addEventListener("change", async (e) => {
+    const files = Array.from(e.target.files || []);
+    if (!files.length || replaceStartIndex === null) {
+      input.value = "";
+      return;
+    }
+
+    const startIdx = replaceStartIndex;
+    replaceStartIndex = null;
+
+    const maxToReplace = Math.min(files.length, 10, products.length - startIdx);
+    for (let i = 0; i < maxToReplace; i++) {
+      const compressedFile = await compressImageFile(files[i]);
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(compressedFile);
+      });
+      products[startIdx + i].image = dataUrl;
+    }
+
+    input.value = "";
+    saveState();
+    renderAll();
+    if (currentStaffUser) renderRoleWorkspace(currentStaffUser);
+  });
+}
+
+bindSlotReplaceInput();
+async function compressImageFile(file, maxWidth = 1080, quality = 0.78) {
+  if (!file || !file.type.startsWith("image/")) return file;
+
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, maxWidth / bitmap.width);
+  const width = Math.max(1, Math.round(bitmap.width * scale));
+  const height = Math.max(1, Math.round(bitmap.height * scale));
+
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+
+  const ctx = canvas.getContext("2d");
+  ctx.drawImage(bitmap, 0, 0, width, height);
+  bitmap.close();
+
+  const blob = await new Promise((resolve) =>
+    canvas.toBlob(resolve, "image/jpeg", quality)
+  );
+
+  if (!blob || blob.size >= file.size) return file;
+
+  const safeName = file.name.replace(/\.[^.]+$/, "") + ".jpg";
+  return new File([blob], safeName, { type: "image/jpeg" });
+}
 
 function bindPhotoUploaderInput() {
   const input = document.getElementById("batchPhotoInput");
   if (!input) return;
 
-  input.addEventListener("change", (e) => {
+  input.addEventListener("change", async (e) => {
     const files = Array.from(e.target.files || []);
     const remainingSlots = 10 - draftBatchUploads.length;
     if (remainingSlots <= 0) {
@@ -583,23 +722,25 @@ function bindPhotoUploaderInput() {
       alert(`Only ${remainingSlots} more photo(s) added (10-photo batch limit).`);
     }
 
-    selected.forEach((file) => {
+    for (const file of selected) {
+      const compressedFile = await compressImageFile(file);
       const reader = new FileReader();
       reader.onload = () => {
         draftBatchUploads.push({
           id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          name: file.name,
+          name: compressedFile.name,
           image: reader.result,
           unitPrice: 400,
           totalStock: 10,
         });
         if (currentStaffUser) renderRoleWorkspace(currentStaffUser);
       };
-      reader.readAsDataURL(file);
-    });
+      reader.readAsDataURL(compressedFile);
+    }
     input.value = "";
   });
 }
+
 
 function updateDraftItem(draftId, field, value) {
   const target = draftBatchUploads.find((d) => d.id === draftId);
@@ -621,15 +762,15 @@ function publishBatchPhotos() {
   if (draftBatchUploads.length === 0) return;
   let nextId = getNextProductId();
 
-  draftBatchUploads.forEach((d) => {
-    products.push({
-      id: nextId++,
-      unitPrice: Math.max(1, Number(d.unitPrice) || 400),
-      totalStock: Math.max(1, Number(d.totalStock) || 10),
-      pendingStock: 0,
-      image: d.image,
-    });
-  });
+  const newItems = draftBatchUploads.map((d) => ({
+    id: nextId++,
+    unitPrice: Math.max(1, Number(d.unitPrice) || 400),
+    totalStock: Math.max(1, Number(d.totalStock) || 10),
+    pendingStock: 0,
+    image: d.image,
+  }));
+
+  products = [...newItems, ...products];
 
   const count = draftBatchUploads.length;
   draftBatchUploads = [];
@@ -654,6 +795,22 @@ function promptReleasePending(productId) {
   const val = prompt(`Release how many cancelled pending units for Item #${productId}? (Max: ${p.pendingStock})`, p.pendingStock);
   if (val === null) return;
   restockCancelledPending(productId, Number(val));
+  if (currentStaffUser) renderRoleWorkspace(currentStaffUser);
+}
+
+function deleteProductItem(productId) {
+  const p = products.find((x) => Number(x.id) === Number(productId));
+  if (!p) return;
+  if (p.pendingStock > 0) {
+    alert(`Cannot delete Item #${productId} while ${p.pendingStock} unit(s) are pending in a bucket/order.`);
+    return;
+  }
+  if (!confirm(`Delete Item #${productId} permanently from catalog?`)) return;
+
+  products = products.filter((x) => Number(x.id) !== Number(productId));
+  delete cart[productId];
+  saveState();
+  renderAll();
   if (currentStaffUser) renderRoleWorkspace(currentStaffUser);
 }
 
