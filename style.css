@@ -17,7 +17,6 @@
   margin: 0;
   padding: 0;
 }
-
 body {
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   background: var(--bg);
@@ -702,18 +701,68 @@ button {
   font-size: 0.85rem;
 }
 
-.stock-manage-list,
-.vip-list,
-.order-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  max-height: 340px;
-  overflow-y: auto;
+.stock-manage-list {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: calc((100% - 36px) / 4);
+  gap: 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 6px 2px 12px;
   margin-top: 8px;
+  scroll-snap-type: x proximity;
 }
 
-.stock-manage-row,
+.stock-manage-row {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  background: #ffffff;
+  font-size: 0.85rem;
+  scroll-snap-align: start;
+}
+
+.stock-card-thumb {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  cursor: pointer;
+  display: block;
+}
+
+.stock-card-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.stock-card-actions .mini-btn.full-span {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 768px) {
+  .stock-manage-list {
+    grid-auto-flow: row;
+    grid-auto-columns: unset;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    overflow-x: visible;
+    overflow-y: visible;
+    padding: 6px 0 8px;
+    scroll-snap-type: none;
+  }
+
+  .stock-manage-row {
+    padding: 9px;
+    font-size: 0.8rem;
+  }
+}
 .vip-row,
 .order-row {
   display: flex;

@@ -423,32 +423,54 @@ function getDefaultTabForRole(role) {
 }
 
 function renderPhotoStockPanel() {
+  const isSelecting = bulkActionMode === "replace" || bulkActionMode === "delete";
   const selectedCount = selectedReplaceIds.size;
+
   const selectionBarHtml = `
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
-      <span>Selected for replace: <strong>${selectedCount}</strong> / 10</span>
+      <span>${
+        isSelecting
+          ? `${bulkActionMode === "replace" ? "Replace" : "Delete"} mode: <strong>${selectedCount}</strong> selected`
+          : "Tap Replace or Delete to select items"
+      }</span>
       <div style="display:flex;gap:6px;flex-wrap:wrap;">
-        <button type="button" class="mini-btn" onclick="triggerBatchReplace()" ${selectedCount === 0 ? "disabled" : ""}>Replace Selected (${selectedCount})</button>
-        <button type="button" class="mini-btn" onclick="clearReplaceSelection()" ${selectedCount === 0 ? "disabled" : ""}>Clear</button>
+        <button type="button" class="mini-btn primary" onclick="startOrRunBulkAction('replace')">
+          ${bulkActionMode === "replace" ? `Replace (${selectedCount})` : "Replace"}
+        </button>
+        <button type="button" class="mini-btn danger" onclick="startOrRunBulkAction('delete')">
+          ${bulkActionMode === "delete" ? `Delete (${selectedCount})` : "Delete"}
+        </button>
+        ${
+          isSelecting
+            ? `<button type="button" class="mini-btn" onclick="cancelBulkMode()">Cancel</button>`
+            : ""
+        }
       </div>
     </div>
   `;
+
   const manageHtml = products
     .slice()
     .reverse()
     .map((item) => {
       const avail = getAvailableStock(item);
       const isChecked = selectedReplaceIds.has(Number(item.id));
+      const hasPending = Number(item.pendingStock) > 0;
+
       return `
         <div class="stock-manage-row">
           <div style="display:flex;align-items:center;gap:10px;">
-            <input
-              type="checkbox"
-              aria-label="Select Item #${item.id} to replace photo"
-              ${isChecked ? "checked" : ""}
-              onchange="toggleReplaceSelection(${item.id}, this.checked)"
-              style="width:18px;height:18px;cursor:pointer;flex-shrink:0;"
-            />
+            ${
+              isSelecting
+                ? `<input
+                    type="checkbox"
+                    aria-label="Select Item #${item.id}"
+                    ${isChecked ? "checked" : ""}
+                    onchange="toggleReplaceSelection(${item.id}, this.checked)"
+                    style="width:18px;height:18px;cursor:pointer;flex-shrink:0;"
+                  />`
+                : ""
+            }
             <img
               src="${item.image}"
               alt="Item #${item.id}"
@@ -461,18 +483,17 @@ function renderPhotoStockPanel() {
               <span>Physical: <strong>${item.totalStock}</strong> | Pending: <strong>${item.pendingStock}</strong> | Live: <strong>${avail}</strong></span>
             </div>
           </div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
             <button type="button" class="mini-btn" onclick="openSlotPhotoReplacer(${item.id})">Replace</button>
             <button type="button" class="mini-btn" onclick="adjustPhysicalStock(${item.id}, 5, 'add')">+5 Stock</button>
             <button type="button" class="mini-btn" onclick="promptSetStock(${item.id})">Set Stock</button>
-            <button type="button" class="mini-btn danger" onclick="promptReleasePending(${item.id})" ${item.pendingStock <= 0 ? "disabled" : ""}>Release Pending</button>
+            <button type="button" class="mini-btn ${hasPending ? "danger" : ""}" onclick="promptReleasePending(${item.id})" ${hasPending ? "" : "disabled"}>Release Pending</button>
             <button type="button" class="mini-btn danger" onclick="deleteProductItem(${item.id})">Delete</button>
           </div>
         </div>
       `;
     })
     .join("");
-  
 
   const draftHtml = draftBatchUploads
     .map(
@@ -515,7 +536,6 @@ function renderPhotoStockPanel() {
     </div>
   `;
 }
-
 function renderVipBillingPanel() {
   const bucketEntries = Object.entries(cart);
   let bucketQty = 0;
@@ -596,13 +616,73 @@ function renderVipBillingPanel() {
   `;
 }
 let replaceStartIndex = null;
+let replaceTargetIds = [];
 let selectedReplaceIds = new Set();
+let bulkActionMode = null; // null | "replace" | "delete"
+
+function startOrRunBulkAction(mode) {
+  if (!currentStaffUser) return;
+
+  if (bulkActionMode !== mode) {
+    bulkActionMode = mode;
+    selectedReplaceIds.clear();
+    renderRoleWorkspace(currentStaffUser);
+    return;
+  }
+
+  const ids = Array.from(selectedReplaceIds);
+  if (!ids.length) {
+    alert(`Select at least 1 item first, or tap ${mode === "replace" ? "Replace" : "Delete"} again to cancel.`);
+    bulkActionMode = null;
+    renderRoleWorkspace(currentStaffUser);
+    return;
+  }
+
+  if (mode === "delete") {
+    const blocked = ids
+      .map((id) => products.find((p) => Number(p.id) === Number(id)))
+      .filter((p) => p && p.pendingStock > 0);
+
+    if (blocked.length > 0) {
+      alert(`Cannot delete item(s) with pending stock (#${blocked.map((b) => b.id).join(", #")}).`);
+      return;
+    }
+
+    if (!confirm(`Delete ${ids.length} selected item(s) permanently?`)) return;
+
+    const idSet = new Set(ids.map(Number));
+    products = products.filter((p) => !idSet.has(Number(p.id)));
+    ids.forEach((id) => delete cart[id]);
+    selectedReplaceIds.clear();
+    bulkActionMode = null;
+    saveState();
+    renderAll();
+    renderRoleWorkspace(currentStaffUser);
+    return;
+  }
+
+  if (mode === "replace") {
+    bindSlotReplaceInput();
+    const input = document.getElementById("slotReplaceInput");
+    if (!input) return;
+    replaceStartIndex = null;
+    replaceTargetIds = ids;
+    input.value = "";
+    input.click();
+  }
+}
+
+function cancelBulkMode() {
+  bulkActionMode = null;
+  selectedReplaceIds.clear();
+  if (currentStaffUser) renderRoleWorkspace(currentStaffUser);
+}
 
 function toggleReplaceSelection(productId, checked) {
   const id = Number(productId);
   if (checked) {
     if (selectedReplaceIds.size >= 10) {
-      alert("You can select up to 10 items at a time for batch replace.");
+      alert("You can select up to 10 items at a time.");
       if (currentStaffUser) renderRoleWorkspace(currentStaffUser);
       return;
     }
@@ -613,36 +693,21 @@ function toggleReplaceSelection(productId, checked) {
   if (currentStaffUser) renderRoleWorkspace(currentStaffUser);
 }
 
-function clearReplaceSelection() {
-  selectedReplaceIds.clear();
-  if (currentStaffUser) renderRoleWorkspace(currentStaffUser);
-}
-
-function triggerBatchReplace() {
-  const ids = Array.from(selectedReplaceIds);
-  if (!ids.length) {
-    alert("Tick at least 1 checkbox first, or click Replace on a single item.");
-    return;
-  }
-  const input = document.getElementById("slotReplaceInput");
-  if (!input) return;
-  replaceStartIndex = null;
-  input.value = "";
-  input.click();
-}
-
 function openSlotPhotoReplacer(productId) {
   if (!currentStaffUser) return;
   const idx = products.findIndex((p) => Number(p.id) === Number(productId));
   if (idx === -1) return;
 
+  bindSlotReplaceInput();
   const input = document.getElementById("slotReplaceInput");
   if (!input) return;
 
+  replaceTargetIds = [];
   replaceStartIndex = idx;
   input.value = "";
   input.click();
 }
+
 function bindSlotReplaceInput() {
   const input = document.getElementById("slotReplaceInput");
   if (!input || input.dataset.bound === "true") return;
@@ -650,24 +715,49 @@ function bindSlotReplaceInput() {
 
   input.addEventListener("change", async (e) => {
     const files = Array.from(e.target.files || []);
-    if (!files.length || replaceStartIndex === null) {
+    if (!files.length) {
       input.value = "";
       return;
     }
 
-    const startIdx = replaceStartIndex;
-    replaceStartIndex = null;
-
-    const maxToReplace = Math.min(files.length, 10, products.length - startIdx);
-    for (let i = 0; i < maxToReplace; i++) {
-      const compressedFile = await compressImageFile(files[i]);
-      const dataUrl = await new Promise((resolve, reject) => {
+    const toDataUrl = async (file) => {
+      const compressedFile = await compressImageFile(file);
+      return new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(reader.result);
         reader.onerror = reject;
         reader.readAsDataURL(compressedFile);
       });
-      products[startIdx + i].image = dataUrl;
+    };
+
+    if (replaceTargetIds.length > 0) {
+      const expectedCount = replaceTargetIds.length;
+      if (files.length !== expectedCount) {
+        alert(`You selected ${expectedCount} item(s). Please pick exactly ${expectedCount} photo(s).`);
+        input.value = "";
+        return;
+      }
+
+      const targetIds = [...replaceTargetIds];
+      replaceTargetIds = [];
+
+      for (let i = 0; i < expectedCount; i++) {
+        const product = products.find((p) => Number(p.id) === Number(targetIds[i]));
+        if (product) {
+          product.image = await toDataUrl(files[i]);
+        }
+      }
+
+      selectedReplaceIds.clear();
+      bulkActionMode = null;
+    } else if (replaceStartIndex !== null) {
+      const startIdx = replaceStartIndex;
+      replaceStartIndex = null;
+      const maxToReplace = Math.min(files.length, 10, products.length - startIdx);
+
+      for (let i = 0; i < maxToReplace; i++) {
+        products[startIdx + i].image = await toDataUrl(files[i]);
+      }
     }
 
     input.value = "";
@@ -899,95 +989,363 @@ function cancelPendingOrder(orderId) {
   saveWorkspaceData();
   if (currentStaffUser) renderRoleWorkspace(currentStaffUser);
 }
+ 
+  let activeAdminDrawer = null; // null | "batch" | "vip"
+  let selectedVipWhatsappPhones = [];
 
-function renderRoleWorkspace(user) {
-  activeRoleBadge.textContent = ROLE_LABELS[user.role] || user.role;
-  activeStaffName.textContent = `${user.full_name} (${user.user_code})`;
-  staffLoginBtn.textContent = `Dashboard (${user.user_code})`;
-
-  if (user.must_change_password) {
-    changePasswordBox.hidden = false;
-    tempPassNotice.hidden = false;
-  } else {
-    tempPassNotice.hidden = true;
-  }
-
-  if (!activeWorkspaceTab) {
-    activeWorkspaceTab = getDefaultTabForRole(user.role);
-  }
-
-  const showTabs = user.role === "admin";
-  const tabsHtml = showTabs
-    ? `
-      <div class="ws-tabs">
-        <button type="button" class="ws-tab-btn ${activeWorkspaceTab === "photo" ? "active" : ""}" onclick="switchWorkspaceTab('photo')">Photo & Stock (3.2)</button>
-        <button type="button" class="ws-tab-btn ${activeWorkspaceTab === "billing" ? "active" : ""}" onclick="switchWorkspaceTab('billing')">VIP Links & Billing (3.3)</button>
-      </div>
-    `
-    : "";
-
-  const currentTab = showTabs ? activeWorkspaceTab : getDefaultTabForRole(user.role);
-  const bodyHtml = currentTab === "billing" ? renderVipBillingPanel() : renderPhotoStockPanel();
-
-  roleWorkspaceBody.innerHTML = `${tabsHtml}${bodyHtml}`;
-  bindPhotoUploaderInput();
-}
-
-function switchWorkspaceTab(tabName) {
-  activeWorkspaceTab = tabName;
-  if (currentStaffUser) renderRoleWorkspace(currentStaffUser);
-}
-async function handleStaffLogin(event) {
-  event.preventDefault();
-  loginErrorMsg.hidden = true;
-
-  const userId = loginUserIdInput.value.trim().toUpperCase();
-  const password = loginPasswordInput.value;
-
-  try {
-    if (IS_LOCAL_PREVIEW) {
-      const users = getLocalPreviewUsers();
-      const found = users[userId];
-      if (!found || found.pass !== password) {
-        throw new Error("Invalid User ID or Password.");
+  function toggleAdminDrawer(drawerName) {
+    activeAdminDrawer = activeAdminDrawer === drawerName ? null : drawerName;
+    if (drawerName === "replace") {
+      if (bulkActionMode === "replace") {
+        cancelBulkMode();
+      } else {
+        bulkActionMode = "replace";
+        selectedReplaceIds.clear();
       }
-      currentStaffUser = { ...found };
+    } else if (drawerName === "delete") {
+      if (bulkActionMode === "delete") {
+        cancelBulkMode();
+      } else {
+        bulkActionMode = "delete";
+        selectedReplaceIds.clear();
+      }
+    } else if (bulkActionMode === "replace" || bulkActionMode === "delete") {
+      cancelBulkMode();
+    }
+    if (currentStaffUser) renderRoleWorkspace(currentStaffUser);
+  }
+
+  function toggleVipWhatsappNumber(phone, checked) {
+    const clean = String(phone || "").trim();
+    if (!clean) return;
+    if (checked) {
+      if (selectedVipWhatsappPhones.includes(clean)) return;
+      if (selectedVipWhatsappPhones.length >= 10) {
+        alert("You can select up to 10 WhatsApp numbers at a time.");
+        if (currentStaffUser) renderRoleWorkspace(currentStaffUser);
+        return;
+      }
+      selectedVipWhatsappPhones.push(clean);
     } else {
-      const res = await fetch("api/login.php", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ user_id: userId, password }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
-        throw new Error(data.error || "Login failed.");
-      }
-      currentStaffUser = data.user;
+      selectedVipWhatsappPhones = selectedVipWhatsappPhones.filter((p) => p !== clean);
+    }
+    if (currentStaffUser) renderRoleWorkspace(currentStaffUser);
+  }
+
+  function addCustomVipWhatsappNumber() {
+    const input = document.getElementById("vipCustomWhatsappInput");
+    if (!input) return;
+    const digits = input.value.replace(/\D/g, "");
+    if (digits.length < 10) {
+      alert("Enter a valid WhatsApp phone number (at least 10 digits).");
+      return;
+    }
+    if (!selectedVipWhatsappPhones.includes(digits) && selectedVipWhatsappPhones.length >= 10) {
+      alert("Maximum 10 WhatsApp numbers can be selected at a time.");
+      return;
+    }
+    if (!selectedVipWhatsappPhones.includes(digits)) {
+      selectedVipWhatsappPhones.push(digits);
+    }
+    input.value = "";
+    if (currentStaffUser) renderRoleWorkspace(currentStaffUser);
+  }
+
+  function buildStoreVipLink() {
+    const baseUrl = `${window.location.origin}${window.location.pathname}`;
+    const token = `vip-${Date.now().toString(36)}`;
+    return `${baseUrl}?vip=${encodeURIComponent(token)}`;
+  }
+
+  function generateAndCopyVipLink() {
+    const out = document.getElementById("generatedVipLinkInput");
+    const link = buildStoreVipLink();
+    if (out) out.value = link;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(link).catch(() => {});
+    }
+  }
+
+  function sendVipLinkViaWhatsApp() {
+    const linkInput = document.getElementById("generatedVipLinkInput");
+    const link = (linkInput && linkInput.value.trim()) || buildStoreVipLink();
+    if (linkInput) linkInput.value = link;
+
+    if (selectedVipWhatsappPhones.length === 0) {
+      alert("Select at least 1 WhatsApp number (up to 10 at a time).");
+      return;
+    }
+    if (selectedVipWhatsappPhones.length > 10) {
+      alert("Please select at most 10 WhatsApp numbers at a time.");
+      return;
     }
 
-    staffLoginForm.reset();
-    staffLoginModal.hidden = true;
-    renderRoleWorkspace(currentStaffUser);
-    staffWorkspaceModal.hidden = false;
-  } catch (err) {
-    loginErrorMsg.textContent = err.message;
-    loginErrorMsg.hidden = false;
+    const msg = encodeURIComponent(`VIP Store Access Link: ${link}`);
+    const firstPhone = selectedVipWhatsappPhones[0].replace(/\D/g, "");
+    const waUrl = `https://wa.me/${firstPhone}?text=${msg}`;
+    window.open(waUrl, "_blank", "noopener,noreferrer");
   }
-}
 
-async function handleChangePassword(event) {
-  event.preventDefault();
-  changePassStatus.hidden = true;
+  function renderVipQuickDrawer() {
+    const vipCandidates = Array.isArray(vipLinks)
+      ? vipLinks
+          .map((v) => v.phone || v.whatsapp || v.mobile || v.customer_phone || "")
+          .filter(Boolean)
+      : [];
+    const uniquePhones = Array.from(new Set([...vipCandidates, ...selectedVipWhatsappPhones]));
+    const defaultLink = buildStoreVipLink();
 
-  const currentPassword = document.getElementById("currentPasswordInput").value;
-  const newPassword = document.getElementById("newPasswordInput").value;
-  const confirmPassword = document.getElementById("confirmPasswordInput").value;
+    const phoneChecksHtml = uniquePhones.length
+      ? uniquePhones
+          .map((phone) => {
+            const isChecked = selectedVipWhatsappPhones.includes(phone);
+            return `
+              <label style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid var(--border);border-radius:8px;background:#fff;cursor:pointer;font-size:0.84rem;">
+                <input type="checkbox" ${isChecked ? "checked" : ""} onchange="toggleVipWhatsappNumber('${phone}', this.checked)" />
+                <span>${phone}</span>
+              </label>
+            `;
+          })
+          .join("")
+      : `<span class="catalog-note">No saved VIP numbers yet—add numbers below (max 10).</span>`;
 
-  if (newPassword !== confirmPassword) {
-    changePassStatus.textContent = "New password and confirm password do not match.";
-    changePassStatus.hidden = false;
-    return;
+    return `
+      <div class="sub-panel" style="margin-bottom:14px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <h3 class="sub-panel-title" style="margin:0;">VIP Link & WhatsApp Broadcast (Max 10 Numbers)</h3>
+          <button type="button" class="mini-btn" onclick="toggleAdminDrawer('vip')">Close</button>
+        </div>
+        <p class="catalog-note" style="margin-top:4px;">Create an online store VIP link and choose up to 10 WhatsApp numbers at a time.</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">
+          <input id="generatedVipLinkInput" type="text" value="${defaultLink}" readonly style="flex:1;min-width:220px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;font-size:0.85rem;" />
+          <button type="button" class="mini-btn primary" onclick="generateAndCopyVipLink()">New & Copy Link</button>
+        </div>
+        <div style="margin-top:12px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+            <strong>WhatsApp Numbers Selected: ${selectedVipWhatsappPhones.length} / 10</strong>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px;">${phoneChecksHtml}</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <input id="vipCustomWhatsappInput" type="tel" placeholder="Add WhatsApp number (e.g. 9198XXXXXXXX)" style="padding:8px 10px;border:1px solid var(--border);border-radius:8px;font-size:0.85rem;min-width:220px;" />
+            <button type="button" class="mini-btn" onclick="addCustomVipWhatsappNumber()">+ Add Number</button>
+            <button type="button" class="mini-btn primary" onclick="sendVipLinkViaWhatsApp()">Send VIP Link on WhatsApp</button>
+          </div>
+        </div>
+      </div>
+    `;
   }
+
+  function renderRoleWorkspace(user) {
+    activeRoleBadge.textContent = ROLE_LABELS[user.role] || user.role;
+    activeStaffName.textContent = `${user.full_name} (${user.user_code})`;
+    staffLoginBtn.textContent = `Dashboard (${user.user_code})`;
+
+    if (user.must_change_password) {
+      changePasswordBox.hidden = false;
+      tempPassNotice.hidden = false;
+    } else {
+      tempPassNotice.hidden = true;
+    }
+
+    const isAdmin = user.role === "admin";
+    const topActionsHtml = isAdmin
+      ? `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+          <strong>Stock & Catalog</strong>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="mini-btn ${bulkActionMode === "replace" ? "primary" : ""}" onclick="toggleAdminDrawer('replace')">
+              Replace
+            </button>
+            <button type="button" class="mini-btn ${bulkActionMode === "delete" ? "danger" : ""}" onclick="toggleAdminDrawer('delete')">
+              Delete
+            </button>
+            <button type="button" class="mini-btn ${activeAdminDrawer === "batch" ? "primary" : ""}" onclick="toggleAdminDrawer('batch')">
+              Publish Photo
+            </button>
+            <button type="button" class="mini-btn ${activeAdminDrawer === "vip" ? "primary" : ""}" onclick="toggleAdminDrawer('vip')">
+              VIP Link
+            </button>
+          </div>
+        </div>
+      `
+      : "";
+
+    const vipDrawerHtml = isAdmin && activeAdminDrawer === "vip" ? renderVipQuickDrawer() : "";
+    const bodyHtml = isAdmin
+      ? renderPhotoStockPanel(activeAdminDrawer === "batch")
+      : renderPhotoStockPanel(false);
+
+    roleWorkspaceBody.innerHTML = `${topActionsHtml}${vipDrawerHtml}${bodyHtml}`;
+    bindPhotoUploaderInput();
+  }
+
+  function renderPhotoStockPanel(showBatchUploader = false) {
+    const isSelecting = bulkActionMode === "replace" || bulkActionMode === "delete";
+    const selectedCount = selectedReplaceIds.size;
+
+    const selectionBarHtml = isSelecting
+      ? `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+          <span>${bulkActionMode === "replace" ? "Replace" : "Delete"} mode: <strong>${selectedCount}</strong> selected</span>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="mini-btn ${bulkActionMode === "replace" ? "primary" : "danger"}" onclick="startOrRunBulkAction('${bulkActionMode}')">
+              ${bulkActionMode === "replace" ? `Run Replace (${selectedCount})` : `Run Delete (${selectedCount})`}
+            </button>
+            <button type="button" class="mini-btn" onclick="cancelBulkMode(); if (currentStaffUser) renderRoleWorkspace(currentStaffUser);">Cancel</button>
+          </div>
+        </div>
+      `
+      : "";
+
+    const manageHtml = products
+      .slice()
+      .reverse()
+      .map((item) => {
+        const avail = getAvailableStock(item);
+        const isChecked = selectedReplaceIds.has(Number(item.id));
+        const hasPending = Number(item.pendingStock) > 0;
+
+        return `
+          <div class="stock-manage-row">
+            <div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+                <strong>Item #${item.id}</strong> • <strong>${formatINR(item.unitPrice)}</strong>
+                ${
+                  isSelecting
+                    ? `<input
+                        type="checkbox"
+                        aria-label="Select Item #${item.id}"
+                        ${isChecked ? "checked" : ""}
+                        onchange="toggleReplaceSelection(${item.id}, this.checked)"
+                        style="width:18px;height:18px;cursor:pointer;flex-shrink:0;"
+                      />`
+                    : ""
+                }
+              </div>
+              <img
+                src="${item.image}"
+                alt="Item #${item.id}"
+                title="Tap photo to replace slot"
+                onclick="openSlotPhotoReplacer(${item.id})"
+                class="stock-card-thumb"
+              />
+              <div style="margin-top:8px;line-height:1.35;">
+                <span>Physical: <strong>${item.totalStock}</strong> | Pending: <strong>${item.pendingStock}</strong> | Live: <strong>${avail}</strong></span>
+              </div>
+            </div>
+            <div class="stock-card-actions">
+              <button type="button" class="mini-btn" onclick="adjustPhysicalStock(${item.id}, 5, 'add')">+5 Stock</button>
+              <button type="button" class="mini-btn" onclick="promptSetStock(${item.id})">Set Stock</button>
+              <button type="button" class="mini-btn full-span ${hasPending ? "danger" : ""}" onclick="promptReleasePending(${item.id})" ${hasPending ? "" : "disabled"}>Release Pending</button>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    const draftHtml = draftBatchUploads
+      .map(
+        (d, idx) => `
+          <div class="batch-row">
+            <img src="${d.image}" alt="${d.name}" />
+            <div>
+              <strong>Photo #${idx + 1}</strong> <span style="color:var(--muted);">(${d.name})</span>
+              <div class="batch-inputs">
+                <label>Price ₹ <input type="number" min="1" value="${d.unitPrice}" onchange="updateDraftItem('${d.id}', 'unitPrice', this.value)" /></label>
+                <label>Stock <input type="number" min="1" value="${d.totalStock}" onchange="updateDraftItem('${d.id}', 'totalStock', this.value)" /></label>
+              </div>
+            </div>
+            <button type="button" class="mini-btn danger" onclick="removeDraftItem('${d.id}')">Remove</button>
+          </div>
+        `
+      )
+      .join("");
+
+    const batchPanelHtml = showBatchUploader
+      ? `
+        <div class="sub-panel" style="margin-bottom:14px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <h3 class="sub-panel-title" style="margin:0;">10-Photo Batch Uploader (Task 3.2)</h3>
+            <button type="button" class="mini-btn" onclick="toggleAdminDrawer('batch')">Close</button>
+          </div>
+          <p class="catalog-note">Select up to 10 product photos, set unit price (₹) and opening stock, then publish to catalog.</p>
+          <input type="file" id="batchPhotoInput" accept="image/*" multiple style="margin-top:8px;" />
+          <p id="batchUploadNotice" class="catalog-note" style="margin-top:6px;">${draftBatchUploads.length} / 10 photo(s) staged</p>
+          <div class="batch-preview-list">${draftHtml || `<p class="catalog-note">No photos selected yet.</p>`}</div>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;">
+            <button type="button" class="btn-primary" onclick="publishBatchPhotos()" ${draftBatchUploads.length === 0 ? "disabled" : ""}>Publish ${draftBatchUploads.length} Item(s)</button>
+            <button type="button" class="btn-outline" onclick="clearDraftBatch()" ${draftBatchUploads.length === 0 ? "disabled" : ""}>Clear</button>
+          </div>
+        </div>
+      `
+      : "";
+
+    return `
+      ${batchPanelHtml}
+      <div class="sub-panel">
+        <h3 class="sub-panel-title">Live Stock & Pending Release</h3>
+        <p class="catalog-note">Add incoming stock, set exact physical stock, or release cancelled pending units.</p>
+        ${selectionBarHtml}
+        <div class="stock-manage-list">${manageHtml}</div>
+      </div>
+    `;
+  }
+   
+  function switchWorkspaceTab(tabName) {
+    activeWorkspaceTab = tabName;
+    if (currentStaffUser) renderRoleWorkspace(currentStaffUser);
+  }
+  async function handleStaffLogin(event) {
+    event.preventDefault();
+    loginErrorMsg.hidden = true;
+
+    const userId = loginUserIdInput.value.trim().toUpperCase();
+    const password = loginPasswordInput.value;
+
+    try {
+      if (IS_LOCAL_PREVIEW) {
+        const users = getLocalPreviewUsers();
+        const found = users[userId];
+        if (!found || found.pass !== password) {
+          throw new Error("Invalid User ID or Password.");
+        }
+        currentStaffUser = { ...found };
+      } else {
+        const res = await fetch("api/login.php", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ user_id: userId, password }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error || "Login failed.");
+        }
+        currentStaffUser = data.user;
+      }
+
+      staffLoginForm.reset();
+      staffLoginModal.hidden = true;
+      renderRoleWorkspace(currentStaffUser);
+      staffWorkspaceModal.hidden = false;
+    } catch (err) {
+      loginErrorMsg.textContent = err.message;
+      loginErrorMsg.hidden = false;
+    }
+  }
+
+  async function handleChangePassword(event) {
+    event.preventDefault();
+    changePassStatus.hidden = true;
+
+    const currentPassword = document.getElementById("currentPasswordInput").value;
+    const newPassword = document.getElementById("newPasswordInput").value;
+    const confirmPassword = document.getElementById("confirmPasswordInput").value;
+
+    if (newPassword !== confirmPassword) {
+      changePassStatus.textContent = "New password and confirm password do not match.";
+      changePassStatus.hidden = false;
+      return;
+    }
 
   try {
     if (IS_LOCAL_PREVIEW) {
